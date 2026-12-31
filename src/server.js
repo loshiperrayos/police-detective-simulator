@@ -5,6 +5,103 @@ const { Pool } = require("pg");
 
 const app = express();
 app.use(helmet());
+
+// Discord Interactions endpoint: direct integration (does not depend on Bond flows).
+const DISCORD_PUBLIC_KEY = process.env.DISCORD_PUBLIC_KEY || "";
+const DISCORD_GUILD_ID = "1588186534589497520";
+const DISCORD_KEY_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+
+function verifyDiscordRequest(req) {
+  if (!DISCORD_PUBLIC_KEY || !Buffer.isBuffer(req.body)) return false;
+  const signature = req.get("x-signature-ed25519") || "";
+  const timestamp = req.get("x-signature-timestamp") || "";
+  if (!/^[a-f0-9]{128}$/i.test(signature) || !/^\d+$/.test(timestamp)) return false;
+  try {
+    const key = crypto.createPublicKey({
+      key: Buffer.concat([DISCORD_KEY_PREFIX, Buffer.from(DISCORD_PUBLIC_KEY, "hex")]),
+      format: "der",
+      type: "spki"
+    });
+    return crypto.verify(null, Buffer.concat([Buffer.from(timestamp), req.body]), key, Buffer.from(signature, "hex"));
+  } catch { return false; }
+}
+
+function discordReply(res, content, ephemeral = true) {
+  return res.json({ type: 4, data: { content, ...(ephemeral ? { flags: 64 } : {}) } });
+}
+
+app.post("/api/discord/interactions", express.raw({ type: "application/json", limit: "16kb" }), async (req, res) => {
+  if (!DISCORD_PUBLIC_KEY) return res.status(503).send("Discord public key not configured");
+  if (!verifyDiscordRequest(req)) return res.status(401).send("Invalid Discord signature");
+
+  let interaction;
+  try { interaction = JSON.parse(req.body.toString("utf8")); }
+  catch { return res.status(400).send("Invalid JSON"); }
+
+  if (interaction.type === 1) return res.json({ type: 1 }); // Discord PING
+  if (interaction.guild_id !== DISCORD_GUILD_ID) return discordReply(res, "Este panel solo funciona en el servidor Police Detective Simulator.");
+
+  if (interaction.type === 2 && interaction.data?.name === "panel-canje") {
+    const permissions = BigInt(interaction.member?.permissions || "0");
+    if ((permissions & 8n) !== 8n) return discordReply(res, "Solo un administrador puede publicar este panel.");
+    return res.json({
+      type: 4,
+      data: {
+        content: "**Canje de recompensa Roblox**\nPulsa el botón y escribe el código que te entregó el juego. Cada código se puede usar una sola vez y vence en 15 minutos.",
+        components: [{
+          type: 1,
+          components: [{ type: 2, style: 1, label: "Verificar código", custom_id: "reward_open_modal" }]
+        }]
+      }
+    });
+  }
+
+  if (interaction.type === 3 && interaction.data?.custom_id === "reward_open_modal") {
+    return res.json({
+      type: 9,
+      data: {
+        custom_id: "reward_submit_code",
+        title: "Verificar código Roblox",
+        components: [{
+          type: 1,
+          components: [{
+            type: 4,
+            custom_id: "code",
+            label: "Código de Roblox",
+            style: 1,
+            min_length: 11,
+            max_length: 11,
+            required: true,
+            placeholder: "ABCDE-12345"
+          }]
+        }]
+      }
+    });
+  }
+
+  if (interaction.type === 5 && interaction.data?.custom_id === "reward_submit_code") {
+    const code = String(interaction.data.components?.[0]?.components?.[0]?.value || "").trim().toUpperCase();
+    const discordUserId = String(interaction.member?.user?.id || interaction.user?.id || "");
+    if (!/^[A-F0-9]{5}-[A-F0-9]{5}$/.test(code)) return discordReply(res, "El formato del código no es válido.");
+    try {
+      const result = await pool.query(
+        `UPDATE reward_codes
+         SET redeemed_at = NOW(), discord_user_id = $2
+         WHERE code_hash = $1 AND redeemed_at IS NULL AND expires_at > NOW()
+         RETURNING user_id`,
+        [hash(code), discordUserId]
+      );
+      if (!result.rowCount) return discordReply(res, "El código no existe, venció o ya fue canjeado.");
+      return discordReply(res, "Código verificado. Vuelve a Roblox; la recompensa se entregará automáticamente.");
+    } catch (error) {
+      console.error("Discord redemption failed:", error);
+      return discordReply(res, "No se pudo verificar ahora. Inténtalo nuevamente en un momento.");
+    }
+  }
+
+  return discordReply(res, "Interacción no reconocida.");
+});
+
 app.use(express.json({ limit: "16kb" }));
 
 const pool = new Pool({
