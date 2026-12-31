@@ -49,7 +49,7 @@ app.post("/api/roblox/create-code", robloxAuth, async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    await client.query("UPDATE reward_codes SET expires_at = NOW() WHERE user_id = $1 AND redeemed_at IS NULL AND expired_at IS NULL", [userId]);
+    await client.query("UPDATE reward_codes SET expires_at = NOW() WHERE user_id = $1 AND redeemed_at IS NULL AND expires_at > NOW()", [userId]);
     let code, codeHash;
     for (let attempt = 0; attempt < 5; attempt++) {
       code = makeCode();
