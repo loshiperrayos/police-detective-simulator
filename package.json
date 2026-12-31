@@ -4,8 +4,13 @@
   "private": true,
   "description": "Backend seguro para canjear códigos de Roblox mediante Discord/Bond.",
   "main": "src/server.js",
-  "scripts": { "start": "node src/server.js" },
-  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/server.js",
+    "register:discord": "node scripts/register-discord-commands.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
     "express": "^4.21.2",
     "pg": "^8.13.1",
