@@ -117,4 +117,20 @@ app.post("/api/roblox/claim", robloxAuth, async (req, res) => {
   }
 });
 
-app.listen(PORT, () => console.log(`Rewards API listening on ${PORT}`));
+async function start() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS reward_codes (
+      id BIGSERIAL PRIMARY KEY,
+      code_hash CHAR(64) NOT NULL UNIQUE,
+      user_id VARCHAR(20) NOT NULL,
+      discord_user_id VARCHAR(25),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      expires_at TIMESTAMPTZ NOT NULL,
+      redeemed_at TIMESTAMPTZ,
+      claimed_at TIMESTAMPTZ
+    )
+  `);
+  await pool.query("CREATE INDEX IF NOT EXISTS reward_codes_user_pending_idx ON reward_codes (user_id, redeemed_at, claimed_at)");
+  app.listen(PORT, () => console.log(`Rewards API listening on ${PORT}`));
+}
+start().catch(error => { console.error("Startup failed:", error); process.exit(1); });
