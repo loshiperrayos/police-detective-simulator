@@ -94,6 +94,9 @@ app.post("/api/discord/interactions", express.raw({ type: "application/json", li
       if (!result.rowCount) return discordReply(res, "El código no existe, venció o ya fue canjeado.");
       return discordReply(res, "Código verificado. Vuelve a Roblox; la recompensa se entregará automáticamente.");
     } catch (error) {
+      if (error.code === "23505") {
+        return discordReply(res, "Esta cuenta de Roblox ya canjeó su recompensa. No se puede reclamar otra vez.");
+      }
       console.error("Discord redemption failed:", error);
       return discordReply(res, "No se pudo verificar ahora. Inténtalo nuevamente en un momento.");
     }
@@ -143,6 +146,15 @@ app.post("/api/roblox/create-code", robloxAuth, async (req, res) => {
   const userId = String(req.body.userId || "");
   if (!/^\d{1,20}$/.test(userId)) return res.status(400).json({ ok: false, error: "invalid_user_id" });
 
+  // A Roblox account that has already redeemed a Discord code cannot start another reward cycle.
+  const priorRedemption = await pool.query(
+    "SELECT 1 FROM reward_codes WHERE user_id = $1 AND redeemed_at IS NOT NULL LIMIT 1",
+    [userId]
+  );
+  if (priorRedemption.rowCount) {
+    return res.status(409).json({ ok: false, error: "already_verified", message: "This Roblox account has already redeemed its Discord reward." });
+  }
+
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -187,6 +199,9 @@ app.post("/api/discord/redeem", bondAuth, async (req, res) => {
     if (!result.rowCount) return res.status(400).json({ ok: false, error: "invalid_expired_or_used" });
     res.json({ ok: true, message: "Código verificado. Vuelve al juego para recibir la recompensa." });
   } catch (error) {
+    if (error.code === "23505") {
+      return res.status(409).json({ ok: false, error: "already_verified" });
+    }
     console.error(error);
     res.status(500).json({ ok: false, error: "server_error" });
   }
@@ -228,6 +243,8 @@ async function start() {
     )
   `);
   await pool.query("CREATE INDEX IF NOT EXISTS reward_codes_user_pending_idx ON reward_codes (user_id, redeemed_at, claimed_at)");
+  // Enforce one successful Discord redemption for the lifetime of each Roblox UserId.
+  await pool.query("CREATE UNIQUE INDEX IF NOT EXISTS reward_codes_one_redemption_per_user_idx ON reward_codes (user_id) WHERE redeemed_at IS NOT NULL");
   app.listen(PORT, () => console.log(`Rewards API listening on ${PORT}`));
 }
 start().catch(error => { console.error("Startup failed:", error); process.exit(1); });
